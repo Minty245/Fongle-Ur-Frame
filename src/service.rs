@@ -185,6 +185,9 @@ impl<'a> Worker<'a> {
     fn look_after(&mut self, adapter: &Adapter, guid: &GUID) -> Option<Duration> {
         if self.session.is_none() {
             self.log.line("Connected to the Frame.");
+            if self.wlan.steam_could_mix_up(guid) {
+                self.log.line("Steam may use this adapter instead of Valve's own, because they have the same name.");
+            }
         }
         let session = self.session.get_or_insert_with(|| Session {
             since: Instant::now(),
@@ -202,7 +205,7 @@ impl<'a> Worker<'a> {
                     self.marker.display()
                 ));
             }
-            match start_vr(&mut self.vr, &self.wlan, adapter, guid) {
+            match start_vr(&mut self.vr, adapter, guid) {
                 Ok(()) => {
                     session.vr_on = true;
                     self.log.line("VR mode is on.");
@@ -244,28 +247,17 @@ impl<'a> Worker<'a> {
     }
 }
 
-fn start_vr(
-    vr: &mut Option<VrMode>,
-    wlan: &Wlan,
-    adapter: &Adapter,
-    guid: &GUID,
-) -> Result<(), String> {
+fn start_vr(vr: &mut Option<VrMode>, adapter: &Adapter, guid: &GUID) -> Result<(), String> {
     if !adapter.has_valve_driver() {
         return Err(
             "Valve's driver isn't on the adapter. Run setup again, once for each USB port you use."
                 .into(),
         );
     }
-    if wlan.dll_could_pick_another(guid) {
-        return Err(
-            "another Realtek adapter is plugged in, such as Valve's own. Unplug it to use VR mode."
-                .into(),
-        );
-    }
     if vr.is_none() {
         *vr = Some(VrMode::load(&adapter.dll().map_err(|e| e.to_string())?)?);
     }
-    vr.as_ref().unwrap().start()
+    vr.as_ref().unwrap().start(guid)
 }
 
 /// A short log next to the program, started fresh each time the service starts.

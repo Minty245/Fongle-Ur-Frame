@@ -31,6 +31,9 @@ const SERVICE: &str = "FongleUrFrame";
 /// Deleting the service deletes these too.
 const SETTINGS: &str = r"SYSTEM\CurrentControlSet\Services\FongleUrFrame\Parameters";
 
+/// The adapter's settings from before setup, kept under `SETTINGS`.
+const ORIGINAL: &str = "Original";
+
 /// Adapters this has been tested with.
 const TESTED: [(&str, &str); 1] = [("VID_0DB0&PID_991D", "MSI AXE5400")];
 
@@ -156,13 +159,16 @@ fn setup(untested: Option<&str>) -> Outcome {
     service.set_failure_actions_on_non_crash_failures(true)?;
 
     if !adapter.has_valve_driver() {
+        adapter
+            .save_settings(&settings.create(ORIGINAL)?)
+            .map_err(|e| format!("Could not save the adapter's settings: {e}"))?;
         println!("Installing Valve's driver. This can take a minute...");
         adapter
             .install_valve_driver(&inf)
             .map_err(|e| format!("Could not install the driver: {e}"))?;
     }
     // The change can give the adapter a new identity, so look it up again.
-    let adapter = Adapter::find(&usb_id).ok_or("The adapter didn't come back after the driver change. Unplug it, plug it in and run this again.")?;
+    let mut adapter = Adapter::find(&usb_id).ok_or("The adapter didn't come back after the driver change. Unplug it, plug it in and run this again.")?;
     if !adapter.has_valve_driver() {
         return Err("Windows didn't switch the adapter to Valve's driver.".into());
     }
@@ -228,12 +234,12 @@ fn uninstall() -> Outcome {
     let service = manager.open_service(SERVICE, ServiceAccess::ALL_ACCESS)?;
     stop(&service)?;
 
-    if let Some(adapter) = adapter {
+    if let Some(mut adapter) = adapter {
         if let (Ok(network), Some(guid)) = (settings.get_string("SavedNetwork"), adapter.guid()) {
             let _ = Wlan::open()?.delete_profile(&guid, &network);
         }
         println!("Restoring the original driver. This can take a minute...");
-        let result = adapter.restore_driver();
+        let result = adapter.restore_driver(settings.open(ORIGINAL).ok().as_ref());
         if result.is_err() || adapter.has_valve_driver() {
             println!(
                 "Valve's driver is still on the adapter. Install the adapter's own driver from its manufacturer."

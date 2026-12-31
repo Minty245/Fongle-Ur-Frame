@@ -33,14 +33,18 @@ You need 64-bit Windows 11 and a Steam Frame.
    uninstalling goes back to it.
 2. In your Steam library, install the tool **Steam Frame Wireless Adapter Driver**.
 3. On the Frame, turn on its hotspot in the Remote Play settings (Connection Management: Custom).
-4. Unplug Valve's own adapter if you have one. VR mode can't tell the two apart.
-5. Open `fongle-ur-frame.exe`, and type the hotspot name and password from the Frame.
+4. Open `fongle-ur-frame.exe`, and type the hotspot name and password from the Frame.
 
 Open it again to change the hotspot name or password.
 
 **The adapter's LED stays off** with Valve's driver. That's normal, and doesn't mean it stopped working.
 
 Windows treats each USB port as a new adapter, so run setup again if you move it to another port.
+
+### If you also have Valve's adapter
+
+Both can stay plugged in. This program only touches its own adapter, and renames it so that Steam doesn't confuse the two.
+Whether the Frame can stream through both at once hasn't been tested.
 
 ### For the smoothest connection
 
@@ -65,7 +69,7 @@ Plug the adapter in, open a terminal as administrator in the folder with the pro
 .\fongle-ur-frame.exe uninstall
 ```
 
-This removes the service and the saved hotspot, and puts the adapter's original driver back with its default settings. Valve's driver stays in
+This removes the service and the saved hotspot, and puts back the adapter's original driver, name and settings. Valve's driver stays in
 Windows' driver list, in case you also use Valve's adapter.
 
 ## Untested adapters
@@ -81,7 +85,8 @@ If it works, open an issue with the name and USB ID so it can be added to the li
 ## What it changes
 
 - The adapter's driver, and five of its settings to match Valve's adapter: 2.4 GHz off, 5 GHz on, USB mode Auto,
-  roaming Low, and no powering down.
+  roaming Low, and no powering down. The original values are saved for uninstalling.
+- The adapter's name, which becomes "Fongle Ur Frame (RTL8832CU)".
 - A saved Wi-Fi network. Windows encrypts the password, and this program doesn't keep it.
 - A service called `FongleUrFrame`, with its program in `C:\Program Files\Fongle Ur Frame`.
 - Valve's DLL lets normal programs send commands to Wi-Fi drivers. Steam does the same with Valve's adapter, and

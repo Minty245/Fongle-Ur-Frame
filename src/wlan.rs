@@ -14,8 +14,8 @@ use windows::core::{Error, GUID, HRESULT, HSTRING, PCWSTR, PWSTR, Result};
 
 use crate::{Event, text};
 
-/// RealtekWiFi64.dll uses the first adapter with one of these in its name.
-const DLL_LOOKS_FOR: [&str; 3] = [
+/// Steam uses the first adapter with one of these in its name.
+const STEAM_LOOKS_FOR: [&str; 3] = [
     "Realtek 8832CU",
     "Realtek 8852CE",
     "Valve Software 802.11ax WLAN Adapter",
@@ -65,13 +65,16 @@ impl Wlan {
         }
     }
 
-    /// Whether the DLL could pick a different adapter than ours, such as Valve's own.
-    pub fn dll_could_pick_another(&self, ours: &GUID) -> bool {
+    /// Whether Valve's own adapter is plugged in too, and Steam could confuse ours with it.
+    pub fn steam_could_mix_up(&self, ours: &GUID) -> bool {
         self.adapters().is_ok_and(|all| {
-            all.iter().any(|a| {
+            let (ours, others): (Vec<_>, Vec<_>) =
+                all.iter().partition(|a| a.InterfaceGuid == *ours);
+            let matches = |a: &&WLAN_INTERFACE_INFO| {
                 let name = text(&a.strInterfaceDescription);
-                a.InterfaceGuid != *ours && DLL_LOOKS_FOR.iter().any(|part| name.contains(part))
-            })
+                STEAM_LOOKS_FOR.iter().any(|part| name.contains(part))
+            };
+            ours.iter().any(matches) && others.iter().any(matches)
         })
     }
 

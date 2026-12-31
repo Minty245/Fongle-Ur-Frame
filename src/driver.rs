@@ -23,6 +23,8 @@ const DONGLE_SETTINGS: [(&str, &str); 4] = [
     ("ForcedUsbMode", "0"),          // USB mode: Auto
     ("RegROAMSensitiveLevel", "80"), // roaming: Low
 ];
+/// Steam finds Valve's own adapter by its name, so ours needs a different one.
+const NAME: &str = "Fongle Ur Frame (RTL8832CU)";
 /// Set to 8, this stops Windows from powering the adapter down.
 const NO_POWER_DOWN: &str = "PnPCapabilities";
 
@@ -172,19 +174,34 @@ impl Adapter {
         unreachable!()
     }
 
-    /// Goes back to the driver that Windows considers the best match, which is the manufacturer's.
-    pub fn restore_driver(&self) -> Result<()> {
-        // These would outlast the driver, and leave 2.4 GHz off for example. Installing the other driver
-        // sets its own defaults again.
+    /// Copies the settings that `match_dongle` changes, so that uninstalling can put them back.
+    pub fn save_settings(&self, to: &Key) -> Result<()> {
         let settings = self.settings()?;
-        for name in DONGLE_SETTINGS
-            .map(|(name, _)| name)
-            .into_iter()
-            .chain([NO_POWER_DOWN])
-        {
-            let _ = settings.remove_value(name);
+        for name in changed_settings() {
+            match settings.get_value(name) {
+                Ok(value) => to.set_value(name, &value)?,
+                Err(_) => drop(to.remove_value(name)),
+            }
         }
-        self.install(None)
+        Ok(())
+    }
+
+    /// Goes back to the driver that Windows considers the best match, which is the manufacturer's, and to
+    /// the settings from `save_settings`.
+    pub fn restore_driver(&mut self, saved: Option<&Key>) -> Result<()> {
+        let _ = self.rename(None);
+        self.install(None)?;
+        // Valve's driver leaves its own defaults behind, so installing the other driver isn't enough.
+        let settings = self.settings()?;
+        for name in changed_settings() {
+            match saved.map(|saved| saved.get_value(name)) {
+                Some(Ok(value)) => settings.set_value(name, &value)?,
+                // Nothing was saved if Valve's driver was already there before this program.
+                None if name == "WifiProtocol_2g" => settings.set_string(name, "45")?, // 2.4 GHz on
+                _ => drop(settings.remove_value(name)),
+            }
+        }
+        self.restart()
     }
 
     fn install(&self, driver: Option<*const SP_DRVINFO_DATA_V2_W>) -> Result<()> {
@@ -237,13 +254,25 @@ impl Adapter {
 
     /// Uses the same driver settings as Valve's adapter. Everything else is left alone, including
     /// any transmit power tables from the manufacturer's driver.
-    pub fn match_dongle(&self) -> Result<()> {
+    pub fn match_dongle(&mut self) -> Result<()> {
         let settings = self.settings()?;
         for (name, value) in DONGLE_SETTINGS {
             settings.set_string(name, value)?;
         }
         settings.set_u32(NO_POWER_DOWN, 8)?;
+        let name: Vec<u8> = NAME
+            .encode_utf16()
+            .chain([0])
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        self.rename(Some(&name))?;
         self.restart()
+    }
+
+    fn rename(&mut self, name: Option<&[u8]>) -> Result<()> {
+        unsafe {
+            SetupDiSetDeviceRegistryPropertyW(self.list, &mut self.device, SPDRP_FRIENDLYNAME, name)
+        }
     }
 
     fn restart(&self) -> Result<()> {
@@ -267,6 +296,13 @@ impl Adapter {
             SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, self.list, Some(&self.device))
         }
     }
+}
+
+fn changed_settings() -> impl Iterator<Item = &'static str> {
+    DONGLE_SETTINGS
+        .iter()
+        .map(|(name, _)| *name)
+        .chain([NO_POWER_DOWN])
 }
 
 impl Drop for Adapter {
