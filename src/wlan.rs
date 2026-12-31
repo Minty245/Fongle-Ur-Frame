@@ -4,7 +4,7 @@ use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use std::sync::mpsc::Sender;
 
-use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Foundation::{ERROR_NOT_FOUND, HANDLE};
 use windows::Win32::NetworkManagement::WiFi::*;
 use windows::Win32::Networking::NetworkListManager::*;
 use windows::Win32::System::Com::{
@@ -65,11 +65,6 @@ impl Wlan {
         }
     }
 
-    pub fn is_ready(&self, adapter: &GUID) -> bool {
-        self.adapters()
-            .is_ok_and(|all| all.iter().any(|a| a.InterfaceGuid == *adapter))
-    }
-
     /// Whether the DLL could pick a different adapter than ours, such as Valve's own.
     pub fn dll_could_pick_another(&self, ours: &GUID) -> bool {
         self.adapters().is_ok_and(|all| {
@@ -124,23 +119,34 @@ impl Wlan {
         check(unsafe { WlanConnect(self.0, adapter, &request, None) })
     }
 
-    /// Windows refuses every connection on an adapter while this is off.
+    /// Windows refuses every connection on an adapter while this is off, so turn it on if needed.
+    /// Fails while the adapter is still starting.
     pub fn allow_connecting(&self, adapter: &GUID) -> Result<()> {
-        let on = 1i32;
-        check(unsafe {
-            WlanSetInterface(
+        const SETTING: WLAN_INTF_OPCODE = wlan_intf_opcode_autoconf_enabled;
+        let (mut size, mut data) = (0, null_mut::<c_void>());
+        unsafe {
+            check(WlanQueryInterface(
+                self.0, adapter, SETTING, None, &mut size, &mut data, None,
+            ))?;
+            let is_on = *data.cast::<i32>() != 0;
+            WlanFreeMemory(data);
+            if is_on {
+                return Ok(());
+            }
+            let on = 1i32;
+            check(WlanSetInterface(
                 self.0,
                 adapter,
-                wlan_intf_opcode_autoconf_enabled,
+                SETTING,
                 4,
                 (&raw const on).cast(),
                 None,
-            )
-        })
+            ))
+        }
     }
 
     /// Whether this network is saved for the whole PC, which the service needs.
-    pub fn has_profile(&self, adapter: &GUID, name: &str) -> bool {
+    pub fn has_profile(&self, adapter: &GUID, name: &str) -> Result<bool> {
         let (mut xml, mut flags) = (PWSTR::null(), 0);
         unsafe {
             let code = WlanGetProfile(
@@ -152,10 +158,12 @@ impl Wlan {
                 Some(&mut flags),
                 None,
             );
-            if code == 0 {
-                WlanFreeMemory(xml.0.cast());
+            if code == ERROR_NOT_FOUND.0 {
+                return Ok(false);
             }
-            code == 0 && flags & WLAN_PROFILE_USER == 0
+            check(code)?;
+            WlanFreeMemory(xml.0.cast());
+            Ok(flags & WLAN_PROFILE_USER == 0)
         }
     }
 

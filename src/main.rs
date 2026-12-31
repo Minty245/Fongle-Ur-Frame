@@ -15,7 +15,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use windows::Win32::Storage::FileSystem::{MOVEFILE_DELAY_UNTIL_REBOOT, MoveFileExW};
-use windows::core::{GUID, HSTRING, PCWSTR};
+use windows::core::{HSTRING, PCWSTR};
 use windows_registry::LOCAL_MACHINE;
 use windows_service::service::{
     Service, ServiceAccess, ServiceAction, ServiceActionType, ServiceDependency,
@@ -131,11 +131,12 @@ fn setup(untested: Option<&str>) -> Outcome {
     let guid = adapter
         .guid()
         .ok_or("Windows didn't give the adapter an ID.")?;
-    wait_for(&wlan, &guid)?;
-    wlan.allow_connecting(&guid)?;
+    retry("get the adapter ready", || wlan.allow_connecting(&guid))?;
     if !password.is_empty() {
-        wlan.save_profile(&guid, &network, &password)?;
-    } else if !wlan.has_profile(&guid, &network) {
+        retry("save the hotspot", || {
+            wlan.save_profile(&guid, &network, &password)
+        })?;
+    } else if !retry("look up the hotspot", || wlan.has_profile(&guid, &network))? {
         return Err(format!("\"{network}\" isn't saved on this PC for this adapter. Run this again and type the password.").into());
     }
 
@@ -255,15 +256,17 @@ fn uninstall() -> Outcome {
     Ok(())
 }
 
-/// After a driver change, Windows needs a moment before the adapter can be used.
-fn wait_for(wlan: &Wlan, guid: &GUID) -> Outcome {
+/// After the adapter restarts, Windows lists it before it accepts commands, so keep trying a while.
+fn retry<T>(step: &str, action: impl Fn() -> windows::core::Result<T>) -> Result<T, String> {
     for _ in 0..30 {
-        if wlan.is_ready(guid) {
-            return Ok(());
+        if let Ok(done) = action() {
+            return Ok(done);
         }
         sleep(Duration::from_secs(1));
     }
-    Err("The adapter didn't start. Unplug it, plug it in and run this again.".into())
+    action().map_err(|e| {
+        format!("Could not {step}: {e}\nCheck that Wi-Fi is on in Windows. If it is, unplug the adapter, plug it in and run this again.")
+    })
 }
 
 /// Turning VR mode on can take 30 seconds, and the service only stops after that.
