@@ -33,13 +33,13 @@ You need 64-bit Windows 11 and a Steam Frame.
    uninstalling goes back to it.
 2. In your Steam library, install the tool **Steam Frame Wireless Adapter Driver**.
 3. On the Frame, turn on its hotspot in the Remote Play settings (Connection Management: Custom).
-4. Open `fongle-ur-frame.exe`, and type the hotspot name and password from the Frame.
+4. Download `fongle-ur-frame.exe` from [Releases](https://github.com/Minty245/Fongle-Ur-Frame/releases), open it, and type the hotspot name and password from the Frame.
 
 Open it again to change the hotspot name or password.
 
 **The adapter's LED stays off** with Valve's driver. That's normal, and doesn't mean it stopped working.
 
-Windows treats each USB port as a new adapter, so run setup again if you move it to another port.
+You can move the adapter to another USB port. If the log then says that Valve's driver isn't on it, run setup again.
 
 ### If you also have Valve's adapter
 
@@ -93,6 +93,15 @@ If it works, open an issue with the name and USB ID so it can be added to the li
   uninstalling doesn't undo it.
 
 It never writes to the adapter's firmware or permanent memory. No Valve or Realtek files are included here.
+
+## Check your download
+
+GitHub builds every release from the code here. With the [GitHub CLI](https://cli.github.com), you can check that your
+file is one of them:
+
+```
+gh attestation verify fongle-ur-frame.exe --repo Minty245/Fongle-Ur-Frame
+```
 
 ## Build
 

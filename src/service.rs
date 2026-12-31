@@ -249,10 +249,7 @@ impl<'a> Worker<'a> {
 
 fn start_vr(vr: &mut Option<VrMode>, adapter: &Adapter, guid: &GUID) -> Result<(), String> {
     if !adapter.has_valve_driver() {
-        return Err(
-            "Valve's driver isn't on the adapter. Run setup again, once for each USB port you use."
-                .into(),
-        );
+        return Err("Valve's driver isn't on the adapter. Run setup again.".into());
     }
     if vr.is_none() {
         *vr = Some(VrMode::load(&adapter.dll().map_err(|e| e.to_string())?)?);

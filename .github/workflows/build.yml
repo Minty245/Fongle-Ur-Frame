@@ -1,0 +1,51 @@
+# Builds the program on every change to main. For a version tag such as v0.1.0, it also puts the program in a
+# draft release, which stays hidden until somebody publishes it.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write # create the draft release
+      id-token: write # sign the build record
+      attestations: write # store the build record
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check that the tag matches the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "The tag is $env:GITHUB_REF_NAME, but Cargo.toml says $version." }
+
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+
+      - name: Write the checksum
+        run: |
+          Copy-Item target/release/fongle-ur-frame.exe .
+          $hash = (Get-FileHash fongle-ur-frame.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  fongle-ur-frame.exe" | Tee-Object fongle-ur-frame.exe.sha256
+
+      # GitHub only offers this for public repositories.
+      - name: Record that this file was built from this code
+        if: github.ref_type == 'tag' && !github.event.repository.private
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: fongle-ur-frame.exe
+
+      - name: Create the draft release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create $env:GITHUB_REF_NAME fongle-ur-frame.exe fongle-ur-frame.exe.sha256
+          --draft --prerelease --verify-tag --generate-notes --title "Fongle Ur Frame $env:GITHUB_REF_NAME"

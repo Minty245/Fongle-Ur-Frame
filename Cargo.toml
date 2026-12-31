@@ -2,6 +2,7 @@
 name = "fongle-ur-frame"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 description = "Makes an RTL8832CU Wi-Fi adapter work like the Steam Frame Wireless Adapter"
 license = "MIT"
 repository = "https://github.com/Minty245/Fongle-Ur-Frame"
