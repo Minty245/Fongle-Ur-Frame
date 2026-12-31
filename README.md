@@ -1,0 +1,87 @@
+# Fongle Ur Frame
+
+Makes a Wi-Fi adapter with the RTL8832CU chip work like Valve's Steam Frame Wireless Adapter.
+
+It puts Valve's own driver on the adapter, then runs a tiny Windows service that:
+
+1. Tries the Frame every 30 seconds until it connects.
+2. Sets the connection to Private and turns on the driver's VR mode.
+3. Does nothing at all while you play.
+4. Turns VR mode off when the Frame disconnects, and goes back to step 1.
+
+There's no window, tray icon or settings screen.
+
+> [!WARNING]
+> This is unofficial and not made or supported by Valve, Realtek or MSI. Valve's driver was made for Valve's
+> adapter, so use it at your own risk.
+>
+> This is an early version. The automatic driver install and undo are new and have had little testing.
+
+## Tested adapters
+
+| Adapter | USB ID |
+|---|---|
+| MSI AXE5400 | `0DB0:991D` |
+
+Tested with driver version 5.33.1028.2026.
+
+## Set up
+
+You need 64-bit Windows 11 and a Steam Frame.
+
+1. Install the **adapter's own driver** from its manufacturer. It may include transmit power settings for your adapter, and
+   uninstalling goes back to it.
+2. In your Steam library, install the tool **Steam Frame Wireless Adapter Driver**.
+3. On the Frame, turn on its hotspot in the Remote Play settings (Connection Management: Custom).
+4. Unplug Valve's own adapter if you have one. VR mode can't tell the two apart.
+5. Open `fongle-ur-frame.exe`, and type the hotspot name and password from the Frame.
+
+Open it again to change the hotspot name or password.
+
+Windows treats each USB port as a new adapter, so run setup again if you move it to another port.
+
+### For the smoothest connection
+
+- **Connect the Frame to your home Wi-Fi on 5 GHz.** Its hotspot then uses 6 GHz. While the Frame isn't connected to
+  any Wi-Fi, it seems to keep searching for networks, which causes short hitches.
+- **Use a fixed bandwidth of 200 to 250** in SteamVR.
+
+## Something isn't working
+
+Look in `C:\Program Files\Fongle Ur Frame\log.txt`. It says when it connected and whether VR mode turned on.
+
+## Uninstall
+
+Plug the adapter in, open a terminal as administrator in the folder with the program, and run:
+
+```
+.\fongle-ur-frame.exe uninstall
+```
+
+This removes the service and the saved hotspot, and puts the adapter's original driver back. Valve's driver stays in
+Windows' driver list, in case you also use Valve's adapter.
+
+## Untested adapters
+
+Other adapters with the RTL8832CU chip may work. Find the USB ID in Device Manager under Details > Hardware Ids, then run:
+
+```
+.\fongle-ur-frame.exe --adapter 0BDA:C832
+```
+
+If it works, open an issue with the name and USB ID so it can be added to the list.
+
+## What it changes
+
+- The adapter's driver, and five of its settings to match Valve's adapter: 2.4 GHz off, 5 GHz on, USB mode Auto,
+  roaming Low, and no powering down.
+- A saved Wi-Fi network. Windows encrypts the password, and this program doesn't keep it.
+- A service called `FongleUrFrame`, with its program in `C:\Program Files\Fongle Ur Frame`.
+- Valve's DLL lets normal programs send commands to Wi-Fi drivers. Steam does the same with Valve's adapter, and
+  uninstalling doesn't undo it.
+
+It never writes to the adapter's firmware or permanent memory. No Valve or Realtek files are included here.
+
+## Build
+
+Install [Rust](https://rustup.rs), then run `cargo build --release`.
