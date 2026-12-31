@@ -15,7 +15,7 @@ There's no window, tray icon or settings screen.
 > This is unofficial and not made or supported by Valve, Realtek or MSI. Valve's driver was made for Valve's
 > adapter, so use it at your own risk.
 >
-> This is an early version. The automatic driver install and undo are new and have had little testing.
+> This is an early version that has only been tested on one PC.
 
 ## Tested adapters
 
@@ -37,6 +37,8 @@ You need 64-bit Windows 11 and a Steam Frame.
 5. Open `fongle-ur-frame.exe`, and type the hotspot name and password from the Frame.
 
 Open it again to change the hotspot name or password.
+
+**The adapter's LED stays off** with Valve's driver. That's normal, and doesn't mean it stopped working.
 
 Windows treats each USB port as a new adapter, so run setup again if you move it to another port.
 
