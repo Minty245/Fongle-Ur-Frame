@@ -6,6 +6,7 @@ use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use windows::Win32::System::SystemInformation::GetLocalTime;
@@ -20,7 +21,7 @@ use windows_service::{define_windows_service, service_dispatcher};
 use crate::driver::Adapter;
 use crate::vr::VrMode;
 use crate::wlan::{Link, Wlan, make_private};
-use crate::{Event, SERVICE, SETTINGS};
+use crate::{Event, SERVICE, SETTINGS, VALVE_ADAPTER};
 
 /// How often to try the Frame while it's off or asleep.
 const RETRY: Duration = Duration::from_secs(30);
@@ -29,6 +30,11 @@ const RETRY: Duration = Duration::from_secs(30);
 const SETTLE: Duration = Duration::from_secs(30);
 const SETTLE_CHECK: Duration = Duration::from_secs(3);
 const VR_TRIES: u32 = 3;
+/// How long to wait for the second adapter before settling for the first.
+const COMPARE: Duration = Duration::from_secs(10);
+const COMPARE_CHECK: Duration = Duration::from_secs(1);
+/// How often to send the weaker adapter away again, if Windows keeps reconnecting it.
+const SEND_AWAY_TRIES: u32 = 3;
 /// This file exists while VR mode is new. If it's still there at the next start, something crashed, and
 /// VR mode stays off instead of crashing the PC again and again.
 pub const VR_MARKER: &str = "vr-mode-is-starting";
@@ -83,21 +89,47 @@ fn main(_: Vec<OsString>) {
     );
 }
 
+/// An adapter that the service may use, whether or not it's plugged in.
+struct Choice {
+    usb_id: String,
+    name: &'static str,
+}
+
+/// A `Choice` that is plugged in right now.
+struct Present {
+    index: usize,
+    adapter: Adapter,
+    guid: GUID,
+    link: Link,
+}
+
+impl Present {
+    fn is_on(&self, network: &str) -> bool {
+        matches!(&self.link, Link::Connected(name) if name == network)
+    }
+}
+
 /// What is known about the current connection to the Frame.
 struct Session {
+    guid: GUID,
     since: Instant,
     vr_on: bool,
     vr_tries: u32,
+    sent_away: u32,
 }
 
 struct Worker<'a> {
     log: &'a mut Log,
     wlan: Wlan,
-    usb_id: String,
+    choices: Vec<Choice>,
     network: String,
     vr: Option<VrMode>,
     session: Option<Session>,
     last_try: Option<Instant>,
+    /// Which of the `choices` to try first the next time.
+    next: usize,
+    /// Set while waiting for the second adapter to connect, to compare the two.
+    compare_until: Option<Instant>,
     marker: PathBuf,
     vr_crashed: bool,
 }
@@ -116,14 +148,26 @@ impl<'a> Worker<'a> {
         if vr_crashed {
             log.line("VR mode stays off, because the PC or this service crashed right after turning it on. Run setup again to retry.");
         }
+        let mut choices = vec![Choice {
+            usb_id: settings.get_string("Adapter")?,
+            name: "your adapter",
+        }];
+        if settings.get_u32("UseValveAdapter").unwrap_or(0) == 1 {
+            choices.push(Choice {
+                usb_id: VALVE_ADAPTER.into(),
+                name: "Valve's adapter",
+            });
+        }
         Ok(Self {
             log,
             wlan,
-            usb_id: settings.get_string("Adapter")?,
+            choices,
             network,
             vr: None,
             session: None,
             last_try: None,
+            next: 0,
+            compare_until: None,
             marker,
             vr_crashed,
         })
@@ -147,54 +191,152 @@ impl<'a> Worker<'a> {
 
     /// Does whatever is needed now, and returns how long to wait before looking again.
     fn step(&mut self) -> Option<Duration> {
-        let Some((adapter, guid)) =
-            Adapter::find(&self.usb_id).and_then(|a| a.guid().map(|g| (a, g)))
-        else {
+        let present = self.present();
+        if let Some(session) = &self.session {
+            let current = present
+                .iter()
+                .find(|p| p.guid == session.guid && p.is_on(&self.network));
+            if let Some(current) = current {
+                return self.look_after(current, &present);
+            }
             self.end_session();
-            return Some(RETRY);
-        };
-        match self.wlan.link(&guid) {
-            Link::Connected(network) if network == self.network => self.look_after(&adapter, &guid),
-            // Connected to something else, so somebody is using the adapter. Leave it alone.
-            Link::Connected(_) => {
-                self.end_session();
-                None
-            }
-            // Windows reports it when the adapter is done, so there's no need to look sooner.
-            Link::Busy => {
-                self.end_session();
-                Some(RETRY)
-            }
-            Link::Disconnected => {
-                self.end_session();
-                let wait = self
-                    .last_try
-                    .map_or(Duration::ZERO, |t| RETRY.saturating_sub(t.elapsed()));
-                if !wait.is_zero() {
-                    return Some(wait);
-                }
-                self.last_try = Some(Instant::now());
-                if let Err(e) = self.wlan.connect(&guid, &self.network) {
-                    self.log.line(format_args!("Could not try to connect: {e}"));
-                }
-                Some(RETRY)
-            }
         }
-    }
 
-    fn look_after(&mut self, adapter: &Adapter, guid: &GUID) -> Option<Duration> {
-        if self.session.is_none() {
-            self.log.line("Connected to the Frame.");
-            if self.wlan.steam_could_mix_up(guid) {
-                self.log.line("Steam may use this adapter instead of Valve's own, because they have the same name.");
+        let connected: Vec<&Present> = present.iter().filter(|p| p.is_on(&self.network)).collect();
+        if connected.is_empty() {
+            self.compare_until = None;
+            return self.try_to_connect(&present);
+        }
+        // An adapter that's connected to something else is in somebody else's use, so leave it alone.
+        let other = present
+            .iter()
+            .find(|p| !matches!(p.link, Link::Connected(_)));
+        if let Some(other) = other {
+            match (self.compare_until, &other.link) {
+                (None, Link::Disconnected) => {
+                    self.compare_until = Some(Instant::now() + COMPARE);
+                    let _ = self.wlan.connect(&other.guid, &self.network);
+                    return Some(COMPARE_CHECK);
+                }
+                (Some(until), _) if Instant::now() < until => return Some(COMPARE_CHECK),
+                // It took too long, or it can't be used right now.
+                _ => {}
             }
         }
-        let session = self.session.get_or_insert_with(|| Session {
+        self.compare_until = None;
+        let best = self.strongest(&connected);
+        self.next = (best.index + 1) % self.choices.len();
+        self.session = Some(Session {
+            guid: best.guid,
             since: Instant::now(),
             vr_on: false,
             vr_tries: if self.vr_crashed { VR_TRIES } else { 0 },
+            sent_away: 0,
         });
-        let private = make_private(guid);
+        let name = self.choices[best.index].name;
+        self.log
+            .line(format_args!("Connected to the Frame with {name}."));
+        if self.wlan.steam_could_mix_up(&best.guid) && self.choices.len() == 1 {
+            self.log.line("Steam may use this adapter instead of Valve's own, because they have the same name.");
+        }
+        self.look_after(best, &present)
+    }
+
+    fn present(&self) -> Vec<Present> {
+        let find = |(index, choice): (usize, &Choice)| {
+            let adapter = Adapter::find(&choice.usb_id)?;
+            let guid = adapter.guid()?;
+            let link = self.wlan.link(&guid);
+            Some(Present {
+                index,
+                adapter,
+                guid,
+                link,
+            })
+        };
+        self.choices.iter().enumerate().filter_map(find).collect()
+    }
+
+    /// Tries one adapter at a time and takes turns, since the Frame may only be in reach of one of them.
+    fn try_to_connect(&mut self, present: &[Present]) -> Option<Duration> {
+        let count = self.choices.len();
+        let next = present
+            .iter()
+            .filter(|p| matches!(p.link, Link::Disconnected))
+            .min_by_key(|p| (p.index + count - self.next) % count);
+        // Windows reports it when an adapter changes, so there's no need to look sooner.
+        let Some(next) = next else { return Some(RETRY) };
+        if self.steam_is_using_valves() {
+            self.log
+                .line("Waiting, because Steam is using Valve's adapter.");
+            return None;
+        }
+        let wait = self
+            .last_try
+            .map_or(Duration::ZERO, |t| RETRY.saturating_sub(t.elapsed()));
+        if !wait.is_zero() {
+            return Some(wait);
+        }
+        self.last_try = Some(Instant::now());
+        self.next = (next.index + 1) % count;
+        if let Err(e) = self.wlan.connect(&next.guid, &self.network) {
+            self.log.line(format_args!("Could not try to connect: {e}"));
+        }
+        Some(RETRY)
+    }
+
+    /// Then the Frame uses the hotspot that Steam manages, and looking for the other one is pointless.
+    fn steam_is_using_valves(&self) -> bool {
+        Adapter::find(VALVE_ADAPTER)
+            .and_then(|adapter| adapter.guid())
+            .is_some_and(|guid| matches!(self.wlan.link(&guid), Link::Connected(name) if name != self.network))
+    }
+
+    fn strongest<'p>(&mut self, connected: &[&'p Present]) -> &'p Present {
+        if let [only] = connected {
+            return only;
+        }
+        // Readings jump around, so add up a few. A missing one counts as a very weak signal.
+        const READINGS: i32 = 4;
+        let mut totals = vec![0; connected.len()];
+        for _ in 0..READINGS {
+            sleep(Duration::from_millis(500));
+            for (total, p) in totals.iter_mut().zip(connected) {
+                *total += self.wlan.signal(&p.guid).unwrap_or(-100);
+            }
+        }
+        let mut best = 0;
+        for (i, p) in connected.iter().enumerate() {
+            let name = self.choices[p.index].name;
+            self.log.line(format_args!(
+                "Signal of {name}: {} dBm.",
+                totals[i] / READINGS
+            ));
+            if totals[i] > totals[best] {
+                best = i;
+            }
+        }
+        connected[best]
+    }
+
+    fn look_after(&mut self, current: &Present, present: &[Present]) -> Option<Duration> {
+        let Some(session) = &mut self.session else {
+            return Some(RETRY);
+        };
+        // Two adapters on the same hotspot share its channel, and only slow each other down.
+        for other in present {
+            if other.guid != current.guid
+                && other.is_on(&self.network)
+                && session.sent_away < SEND_AWAY_TRIES
+            {
+                session.sent_away += 1;
+                if let Err(e) = self.wlan.disconnect(&other.guid) {
+                    self.log
+                        .line(format_args!("Could not disconnect the other adapter: {e}"));
+                }
+            }
+        }
+        let private = make_private(&current.guid);
         if !session.vr_on && session.vr_tries < VR_TRIES {
             session.vr_tries += 1;
             // Has to be on the disk before a crash can happen.
@@ -205,7 +347,7 @@ impl<'a> Worker<'a> {
                     self.marker.display()
                 ));
             }
-            match start_vr(&mut self.vr, adapter, guid) {
+            match start_vr(&mut self.vr, &current.adapter, &current.guid) {
                 Ok(()) => {
                     session.vr_on = true;
                     self.log.line("VR mode is on.");

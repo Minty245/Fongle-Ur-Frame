@@ -43,8 +43,15 @@ You can move the adapter to another USB port. If the log then says that Valve's 
 
 ### If you also have Valve's adapter
 
-Both can stay plugged in. This program only touches its own adapter, and renames it so that Steam doesn't confuse the two.
-Whether the Frame can stream through both at once hasn't been tested.
+Both can stay plugged in. If setup finds Valve's adapter, it asks whether to use both.
+
+- **No:** Steam keeps using Valve's adapter as usual. While Steam does, this program waits instead of looking for the Frame.
+- **Yes:** each time the Frame wakes up, both adapters connect for a moment, and the one with the stronger signal stays.
+  This is useful with the adapters in different rooms. Turn Valve's adapter off in Steam's settings, or the two will
+  fight over it.
+
+It doesn't switch adapters while you play, because checking the other one would cause hitches. If the connection drops, it
+compares them again. Two adapters at the same time don't help, since they share the hotspot's channel.
 
 ### For the smoothest connection
 
@@ -87,7 +94,8 @@ If it works, open an issue with the name and USB ID so it can be added to the li
 - The adapter's driver, and five of its settings to match Valve's adapter: 2.4 GHz off, 5 GHz on, USB mode Auto,
   roaming Low, and no powering down. The original values are saved for uninstalling.
 - The adapter's name, which becomes "Fongle Ur Frame (RTL8832CU)".
-- A saved Wi-Fi network. Windows encrypts the password, and this program doesn't keep it.
+- A saved Wi-Fi network that Windows doesn't connect to by itself. Windows encrypts the password, and this program doesn't
+  keep it.
 - A service called `FongleUrFrame`, with its program in `C:\Program Files\Fongle Ur Frame`.
 - Valve's DLL lets normal programs send commands to Wi-Fi drivers. Steam does the same with Valve's adapter, and
   uninstalling doesn't undo it.

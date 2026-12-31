@@ -122,6 +122,29 @@ impl Wlan {
         check(unsafe { WlanConnect(self.0, adapter, &request, None) })
     }
 
+    pub fn disconnect(&self, adapter: &GUID) -> Result<()> {
+        check(unsafe { WlanDisconnect(self.0, adapter, None) })
+    }
+
+    /// The signal strength in dBm. Closer to 0 is stronger.
+    pub fn signal(&self, adapter: &GUID) -> Result<i32> {
+        let (mut size, mut data) = (0, null_mut::<c_void>());
+        unsafe {
+            check(WlanQueryInterface(
+                self.0,
+                adapter,
+                wlan_intf_opcode_rssi,
+                None,
+                &mut size,
+                &mut data,
+                None,
+            ))?;
+            let signal = data.cast::<i32>().read();
+            WlanFreeMemory(data);
+            Ok(signal)
+        }
+    }
+
     /// Windows refuses every connection on an adapter while this is off, so turn it on if needed.
     /// Fails while the adapter is still starting.
     pub fn allow_connecting(&self, adapter: &GUID) -> Result<()> {
@@ -148,16 +171,17 @@ impl Wlan {
         }
     }
 
-    /// Whether this network is saved for the whole PC, which the service needs.
-    pub fn has_profile(&self, adapter: &GUID, name: &str) -> Result<bool> {
-        let (mut xml, mut flags) = (PWSTR::null(), 0);
-        unsafe {
+    /// Returns false if this network isn't saved for the whole PC, which the service needs. If it is, this
+    /// stops Windows from connecting to it by itself, because the service decides that.
+    pub fn use_saved_profile(&self, adapter: &GUID, name: &str) -> Result<bool> {
+        let (mut text, mut flags) = (PWSTR::null(), 0);
+        let xml = unsafe {
             let code = WlanGetProfile(
                 self.0,
                 adapter,
                 &HSTRING::from(name),
                 None,
-                &mut xml,
+                &mut text,
                 Some(&mut flags),
                 None,
             );
@@ -165,21 +189,36 @@ impl Wlan {
                 return Ok(false);
             }
             check(code)?;
-            WlanFreeMemory(xml.0.cast());
-            Ok(flags & WLAN_PROFILE_USER == 0)
+            let xml = text.to_string().unwrap_or_default();
+            WlanFreeMemory(text.0.cast());
+            xml
+        };
+        if flags & WLAN_PROFILE_USER != 0 {
+            return Ok(false);
         }
+        const AUTO: &str = "<connectionMode>auto</connectionMode>";
+        if xml.contains(AUTO) {
+            self.set_profile(
+                adapter,
+                &xml.replace(AUTO, "<connectionMode>manual</connectionMode>"),
+            )?;
+        }
+        Ok(true)
     }
 
     /// Windows encrypts and keeps the password. This program doesn't store it.
     pub fn save_profile(&self, adapter: &GUID, name: &str, password: &str) -> Result<()> {
+        self.set_profile(adapter, &profile_xml(name, password))
+    }
+
+    fn set_profile(&self, adapter: &GUID, xml: &str) -> Result<()> {
         let mut reason = 0;
-        let xml = HSTRING::from(profile_xml(name, password));
         check(unsafe {
             WlanSetProfile(
                 self.0,
                 adapter,
                 0,
-                &xml,
+                &HSTRING::from(xml),
                 PCWSTR(null()),
                 true,
                 None,

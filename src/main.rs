@@ -37,6 +37,9 @@ const ORIGINAL: &str = "Original";
 /// Adapters this has been tested with.
 const TESTED: [(&str, &str); 1] = [("VID_0DB0&PID_991D", "MSI AXE5400")];
 
+/// The USB ID of Valve's own adapter.
+const VALVE_ADAPTER: &str = "VID_28DE&PID_2432";
+
 const HELP: &str = "\
 Usage:
   fongle-ur-frame                       set up, or change the hotspot name and password
@@ -103,6 +106,18 @@ fn setup(untested: Option<&str>) -> Outcome {
         return Err("A hotspot password has 8 to 63 characters.".into());
     }
 
+    let valve = Adapter::find(VALVE_ADAPTER);
+    let mut use_valve = false;
+    if valve.is_some() {
+        println!(
+            "\nValve's own adapter is plugged in too. This program can use both: each time the Frame wakes up,"
+        );
+        println!(
+            "it keeps the one with the stronger signal. Turn Valve's adapter off in Steam's settings for this."
+        );
+        use_valve = ask("Use both? Type yes or no: ")? == "yes";
+    }
+
     let manager = ServiceManager::local_computer(
         None::<&str>,
         ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE,
@@ -141,6 +156,10 @@ fn setup(untested: Option<&str>) -> Outcome {
     if !password.is_empty() {
         settings.set_string("SavedNetwork", &network)?;
     }
+    // Without Valve's adapter there was no question, so keep the last answer.
+    if valve.is_some() {
+        settings.set_u32("UseValveAdapter", use_valve as u32)?;
+    }
 
     service
         .set_description("Connects the Wi-Fi adapter to the Steam Frame and turns on VR mode.")?;
@@ -178,16 +197,10 @@ fn setup(untested: Option<&str>) -> Outcome {
 
     println!("Saving the hotspot...");
     let wlan = Wlan::open()?;
-    let guid = adapter
-        .guid()
-        .ok_or("Windows didn't give the adapter an ID.")?;
-    retry("get the adapter ready", || wlan.allow_connecting(&guid))?;
-    if !password.is_empty() {
-        retry("save the hotspot", || {
-            wlan.save_profile(&guid, &network, &password)
-        })?;
-    } else if !retry("look up the hotspot", || wlan.has_profile(&guid, &network))? {
-        return Err(format!("\"{network}\" isn't saved on this PC for this adapter. Run this again and type the password.").into());
+    save_hotspot(&wlan, &adapter, &network, &password)?;
+    if let (true, Some(valve)) = (use_valve, valve) {
+        save_hotspot(&wlan, &valve, &network, &password)
+            .map_err(|e| format!("Valve's adapter: {e}"))?;
     }
 
     println!("Starting the service...");
@@ -234,10 +247,19 @@ fn uninstall() -> Outcome {
     let service = manager.open_service(SERVICE, ServiceAccess::ALL_ACCESS)?;
     stop(&service)?;
 
-    if let Some(mut adapter) = adapter {
-        if let (Ok(network), Some(guid)) = (settings.get_string("SavedNetwork"), adapter.guid()) {
-            let _ = Wlan::open()?.delete_profile(&guid, &network);
+    if let Ok(network) = settings.get_string("SavedNetwork") {
+        let wlan = Wlan::open()?;
+        let valve =
+            Adapter::find(VALVE_ADAPTER).filter(|_| settings.get_u32("UseValveAdapter") == Ok(1));
+        for guid in [&adapter, &valve]
+            .into_iter()
+            .flatten()
+            .filter_map(Adapter::guid)
+        {
+            let _ = wlan.delete_profile(&guid, &network);
         }
+    }
+    if let Some(mut adapter) = adapter {
         println!("Restoring the original driver. This can take a minute...");
         let result = adapter.restore_driver(settings.open(ORIGINAL).ok().as_ref());
         if result.is_err() || adapter.has_valve_driver() {
@@ -253,6 +275,24 @@ fn uninstall() -> Outcome {
 
     remove_program()?;
     println!("\nDone! The service and its files were removed.");
+    Ok(())
+}
+
+/// Windows saves networks for each adapter separately.
+fn save_hotspot(wlan: &Wlan, adapter: &Adapter, network: &str, password: &str) -> Outcome {
+    let guid = adapter
+        .guid()
+        .ok_or("Windows didn't give the adapter an ID.")?;
+    retry("get the adapter ready", || wlan.allow_connecting(&guid))?;
+    if !password.is_empty() {
+        retry("save the hotspot", || {
+            wlan.save_profile(&guid, network, password)
+        })?;
+    } else if !retry("look up the hotspot", || {
+        wlan.use_saved_profile(&guid, network)
+    })? {
+        return Err(format!("\"{network}\" isn't saved on this PC for this adapter. Run this again and type the password.").into());
+    }
     Ok(())
 }
 
