@@ -16,6 +16,16 @@ const DRIVER_SERVICE: &str = "rtwlanuval";
 const DRIVER_FOLDER: &str = r"steamapps\common\Steam Frame Wireless Adapter Driver";
 const DRIVER_INF: &str = "netrtwlanuval.inf";
 
+/// What Valve's own adapter uses.
+const DONGLE_SETTINGS: [(&str, &str); 4] = [
+    ("WifiProtocol_2g", "0"),        // 2.4 GHz off
+    ("WifiProtocol_5g", "58"),       // 5 GHz on
+    ("ForcedUsbMode", "0"),          // USB mode: Auto
+    ("RegROAMSensitiveLevel", "80"), // roaming: Low
+];
+/// Set to 8, this stops Windows from powering the adapter down.
+const NO_POWER_DOWN: &str = "PnPCapabilities";
+
 pub struct Adapter {
     list: HDEVINFO,
     device: SP_DEVINFO_DATA,
@@ -164,6 +174,16 @@ impl Adapter {
 
     /// Goes back to the driver that Windows considers the best match, which is the manufacturer's.
     pub fn restore_driver(&self) -> Result<()> {
+        // These would outlast the driver, and leave 2.4 GHz off for example. Installing the other driver
+        // sets its own defaults again.
+        let settings = self.settings()?;
+        for name in DONGLE_SETTINGS
+            .map(|(name, _)| name)
+            .into_iter()
+            .chain([NO_POWER_DOWN])
+        {
+            let _ = settings.remove_value(name);
+        }
         self.install(None)
     }
 
@@ -219,11 +239,10 @@ impl Adapter {
     /// any transmit power tables from the manufacturer's driver.
     pub fn match_dongle(&self) -> Result<()> {
         let settings = self.settings()?;
-        settings.set_string("WifiProtocol_2g", "0")?; // 2.4 GHz off
-        settings.set_string("WifiProtocol_5g", "58")?; // 5 GHz on
-        settings.set_string("ForcedUsbMode", "0")?; // USB mode: Auto
-        settings.set_string("RegROAMSensitiveLevel", "80")?; // roaming: Low
-        settings.set_u32("PnPCapabilities", 8)?; // Windows may not power the adapter down
+        for (name, value) in DONGLE_SETTINGS {
+            settings.set_string(name, value)?;
+        }
+        settings.set_u32(NO_POWER_DOWN, 8)?;
         self.restart()
     }
 

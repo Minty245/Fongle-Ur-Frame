@@ -10,7 +10,7 @@ mod wlan;
 use std::error::Error;
 use std::ffi::OsStr;
 use std::io::{Write, stdin, stdout};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -111,6 +111,50 @@ fn setup(untested: Option<&str>) -> Outcome {
         stop(service)?;
     }
 
+    // Installed before the adapter is touched, so that uninstalling works even if a later step fails.
+    let program = install_program()?;
+    let info = ServiceInfo {
+        name: SERVICE.into(),
+        display_name: "Fongle Ur Frame".into(),
+        service_type: ServiceType::OWN_PROCESS,
+        start_type: ServiceStartType::AutoStart,
+        error_control: ServiceErrorControl::Normal,
+        executable_path: program,
+        launch_arguments: vec!["service".into()],
+        dependencies: vec![ServiceDependency::Service("WlanSvc".into())],
+        account_name: None,
+        account_password: None,
+    };
+    let service = match old {
+        Some(service) => {
+            service.change_config(&info)?;
+            service
+        }
+        None => manager.create_service(&info, ServiceAccess::ALL_ACCESS)?,
+    };
+    let settings = LOCAL_MACHINE.create(SETTINGS)?;
+    settings.set_string("Adapter", &usb_id)?;
+    settings.set_string("Network", &network)?;
+    if !password.is_empty() {
+        settings.set_string("SavedNetwork", &network)?;
+    }
+
+    service
+        .set_description("Connects the Wi-Fi adapter to the Steam Frame and turns on VR mode.")?;
+    service.update_failure_actions(ServiceFailureActions {
+        reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(3600)),
+        reboot_msg: None,
+        command: None,
+        actions: Some(vec![
+            ServiceAction {
+                action_type: ServiceActionType::Restart,
+                delay: Duration::from_secs(60)
+            };
+            3
+        ]),
+    })?;
+    service.set_failure_actions_on_non_crash_failures(true)?;
+
     if !adapter.has_valve_driver() {
         println!("Installing Valve's driver. This can take a minute...");
         adapter
@@ -141,50 +185,6 @@ fn setup(untested: Option<&str>) -> Outcome {
     }
 
     println!("Starting the service...");
-    let program = install_program()?;
-    let info = ServiceInfo {
-        name: SERVICE.into(),
-        display_name: "Fongle Ur Frame".into(),
-        service_type: ServiceType::OWN_PROCESS,
-        start_type: ServiceStartType::AutoStart,
-        error_control: ServiceErrorControl::Normal,
-        executable_path: program,
-        launch_arguments: vec!["service".into()],
-        dependencies: vec![ServiceDependency::Service("WlanSvc".into())],
-        account_name: None,
-        account_password: None,
-    };
-    let service = match old {
-        Some(service) => {
-            service.change_config(&info)?;
-            service
-        }
-        None => manager.create_service(&info, ServiceAccess::ALL_ACCESS)?,
-    };
-    // Saved first, because uninstalling needs them even if a later step fails.
-    let settings = LOCAL_MACHINE.create(SETTINGS)?;
-    settings.set_string("Adapter", &usb_id)?;
-    settings.set_string("Network", &network)?;
-    if !password.is_empty() {
-        settings.set_string("SavedNetwork", &network)?;
-    }
-
-    service
-        .set_description("Connects the Wi-Fi adapter to the Steam Frame and turns on VR mode.")?;
-    service.update_failure_actions(ServiceFailureActions {
-        reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(3600)),
-        reboot_msg: None,
-        command: None,
-        actions: Some(vec![
-            ServiceAction {
-                action_type: ServiceActionType::Restart,
-                delay: Duration::from_secs(60)
-            };
-            3
-        ]),
-    })?;
-    service.set_failure_actions_on_non_crash_failures(true)?;
-
     service.start::<&OsStr>(&[])?;
     println!("\nDone! The adapter now connects by itself whenever the Frame's hotspot is on.");
     println!(r"To see what it's doing, open C:\Program Files\Fongle Ur Frame\log.txt");
@@ -233,26 +233,20 @@ fn uninstall() -> Outcome {
             let _ = Wlan::open()?.delete_profile(&guid, &network);
         }
         println!("Restoring the original driver. This can take a minute...");
-        adapter
-            .restore_driver()
-            .map_err(|e| format!("Could not restore the driver: {e}"))?;
+        let result = adapter.restore_driver();
+        if result.is_err() || adapter.has_valve_driver() {
+            println!(
+                "Valve's driver is still on the adapter. Install the adapter's own driver from its manufacturer."
+            );
+            if let Err(e) = result {
+                println!("({e})");
+            }
+        }
     }
     service.delete()?;
 
-    let folder = program_folder();
-    if std::fs::remove_dir_all(&folder).is_err() {
-        // This is the installed copy, so Windows has to remove it at the next restart.
-        for path in [folder.join("fongle-ur-frame.exe"), folder] {
-            unsafe {
-                MoveFileExW(
-                    &HSTRING::from(path.as_path()),
-                    PCWSTR::null(),
-                    MOVEFILE_DELAY_UNTIL_REBOOT,
-                )
-            }?;
-        }
-    }
-    println!("\nDone! Everything was removed.");
+    remove_program()?;
+    println!("\nDone! The service and its files were removed.");
     Ok(())
 }
 
@@ -292,12 +286,44 @@ fn program_folder() -> PathBuf {
 fn install_program() -> Result<PathBuf, Box<dyn Error>> {
     let folder = program_folder();
     let program = folder.join("fongle-ur-frame.exe");
-    let current = std::env::current_exe()?;
-    if current != program {
+    if !runs_from(&folder)? {
         std::fs::create_dir_all(&folder)?;
-        std::fs::copy(current, &program)?;
+        std::fs::copy(std::env::current_exe()?, &program)?;
     }
+    // Setting up again is how to give VR mode another chance after a crash.
+    let _ = std::fs::remove_file(folder.join(service::VR_MARKER));
     Ok(program)
+}
+
+fn remove_program() -> Outcome {
+    let folder = program_folder();
+    if runs_from(&folder)? {
+        // Windows can't delete a running program, but it can move it. Deleting it in place at the next
+        // restart would also delete a new copy, if somebody sets it up again before that.
+        let windows = std::env::var_os("SystemRoot").unwrap_or(r"C:\Windows".into());
+        let moved = PathBuf::from(windows)
+            .join(format!(r"Temp\fongle-ur-frame-{}.exe", std::process::id()));
+        std::fs::rename(std::env::current_exe()?, &moved)?;
+        unsafe {
+            MoveFileExW(
+                &HSTRING::from(moved.as_path()),
+                PCWSTR::null(),
+                MOVEFILE_DELAY_UNTIL_REBOOT,
+            )
+        }?;
+    }
+    if folder.exists() {
+        std::fs::remove_dir_all(&folder)?;
+    }
+    Ok(())
+}
+
+fn runs_from(folder: &Path) -> std::io::Result<bool> {
+    let current = std::env::current_exe()?;
+    let lower = |path: &Path| path.to_string_lossy().to_lowercase();
+    Ok(current
+        .parent()
+        .is_some_and(|parent| lower(parent) == lower(folder)))
 }
 
 fn ask(question: &str) -> std::io::Result<String> {

@@ -52,6 +52,11 @@ Windows treats each USB port as a new adapter, so run setup again if you move it
 
 Look in `C:\Program Files\Fongle Ur Frame\log.txt`. It says when it connected and whether VR mode turned on.
 
+If anything goes wrong, **unplug the adapter**. The service does nothing without it.
+
+If the PC or the service crashes within 30 seconds of turning VR mode on, VR mode stays off after that, so it can't keep
+crashing. Run setup again to retry.
+
 ## Uninstall
 
 Plug the adapter in, open a terminal as administrator in the folder with the program, and run:
@@ -60,7 +65,7 @@ Plug the adapter in, open a terminal as administrator in the folder with the pro
 .\fongle-ur-frame.exe uninstall
 ```
 
-This removes the service and the saved hotspot, and puts the adapter's original driver back. Valve's driver stays in
+This removes the service and the saved hotspot, and puts the adapter's original driver back with its default settings. Valve's driver stays in
 Windows' driver list, in case you also use Valve's adapter.
 
 ## Untested adapters

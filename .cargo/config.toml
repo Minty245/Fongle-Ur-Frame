@@ -1,3 +1,7 @@
-# Build in the C runtime, so the program needs nothing else installed.
 [target.x86_64-pc-windows-msvc]
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = [
+    # Build in the C runtime, so the program needs nothing else installed.
+    "-C", "target-feature=+crt-static",
+    # Only load Windows' own DLLs from System32, not from the folder the program was downloaded to.
+    "-C", "link-arg=/DEPENDENTLOADFLAG:0x800",
+]

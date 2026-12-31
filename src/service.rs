@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::fmt::Display;
 use std::fs::File;
 use std::io::Write;
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,9 @@ const RETRY: Duration = Duration::from_secs(30);
 const SETTLE: Duration = Duration::from_secs(30);
 const SETTLE_CHECK: Duration = Duration::from_secs(3);
 const VR_TRIES: u32 = 3;
+/// This file exists while VR mode is new. If it's still there at the next start, something crashed, and
+/// VR mode stays off instead of crashing the PC again and again.
+pub const VR_MARKER: &str = "vr-mode-is-starting";
 
 define_windows_service!(entry_point, main);
 
@@ -94,6 +98,8 @@ struct Worker<'a> {
     vr: Option<VrMode>,
     session: Option<Session>,
     last_try: Option<Instant>,
+    marker: PathBuf,
+    vr_crashed: bool,
 }
 
 impl<'a> Worker<'a> {
@@ -103,6 +109,13 @@ impl<'a> Worker<'a> {
         wlan.watch(events)?;
         let network = settings.get_string("Network")?;
         log.line(format_args!("Started. Looking for \"{network}\"."));
+        let marker = std::env::current_exe()
+            .unwrap_or_default()
+            .with_file_name(VR_MARKER);
+        let vr_crashed = marker.exists();
+        if vr_crashed {
+            log.line("VR mode stays off, because the PC or this service crashed right after turning it on. Run setup again to retry.");
+        }
         Ok(Self {
             log,
             wlan,
@@ -111,6 +124,8 @@ impl<'a> Worker<'a> {
             vr: None,
             session: None,
             last_try: None,
+            marker,
+            vr_crashed,
         })
     }
 
@@ -174,11 +189,19 @@ impl<'a> Worker<'a> {
         let session = self.session.get_or_insert_with(|| Session {
             since: Instant::now(),
             vr_on: false,
-            vr_tries: 0,
+            vr_tries: if self.vr_crashed { VR_TRIES } else { 0 },
         });
         let private = make_private(guid);
         if !session.vr_on && session.vr_tries < VR_TRIES {
             session.vr_tries += 1;
+            // Has to be on the disk before a crash can happen.
+            let marked = File::create(&self.marker).and_then(|file| file.sync_all());
+            if let Err(e) = marked {
+                self.log.line(format_args!(
+                    "Could not write {}: {e}",
+                    self.marker.display()
+                ));
+            }
             match start_vr(&mut self.vr, &self.wlan, adapter, guid) {
                 Ok(()) => {
                     session.vr_on = true;
@@ -190,6 +213,7 @@ impl<'a> Worker<'a> {
         if session.since.elapsed() < SETTLE || (!session.vr_on && session.vr_tries < VR_TRIES) {
             return Some(SETTLE_CHECK);
         }
+        self.vr_survived();
         match private {
             Ok(true) => {}
             Ok(false) => self
@@ -202,6 +226,12 @@ impl<'a> Worker<'a> {
         None
     }
 
+    fn vr_survived(&self) {
+        if !self.vr_crashed {
+            let _ = std::fs::remove_file(&self.marker);
+        }
+    }
+
     fn end_session(&mut self) {
         let Some(session) = self.session.take() else {
             return;
@@ -209,6 +239,7 @@ impl<'a> Worker<'a> {
         if let (true, Some(vr)) = (session.vr_on, &self.vr) {
             vr.stop();
         }
+        self.vr_survived();
         self.log.line("Disconnected from the Frame.");
     }
 }
