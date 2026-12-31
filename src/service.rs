@@ -238,16 +238,27 @@ fn start_vr(
 }
 
 /// A short log next to the program, started fresh each time the service starts.
-struct Log(Option<File>);
+struct Log {
+    file: Option<File>,
+    last: String,
+}
 
 impl Log {
     fn new() -> Self {
         let path = std::env::current_exe().map(|exe| exe.with_file_name("log.txt"));
-        Self(path.and_then(File::create).ok())
+        Self {
+            file: path.and_then(File::create).ok(),
+            last: String::new(),
+        }
     }
 
+    /// Skips a message that repeats the one before it, so the log can't fill up.
     fn line(&mut self, message: impl Display) {
-        if let Some(file) = &mut self.0 {
+        let message = message.to_string();
+        if message == self.last {
+            return;
+        }
+        if let Some(file) = &mut self.file {
             let t = unsafe { GetLocalTime() };
             let _ = writeln!(
                 file,
@@ -255,5 +266,6 @@ impl Log {
                 t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
             );
         }
+        self.last = message;
     }
 }
